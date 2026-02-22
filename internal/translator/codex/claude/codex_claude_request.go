@@ -121,6 +121,14 @@ func ConvertClaudeRequestToCodex(modelName string, inputRawJSON []byte, _ bool) 
 					switch contentType {
 					case "text":
 						appendTextContent(messageContentResult.Get("text").String())
+					case "thinking":
+						if messageRole == "assistant" {
+							thinkingText := thinking.GetThinkingText(messageContentResult)
+							if strings.TrimSpace(thinkingText) != "" {
+								appendTextContent(thinkingText)
+							}
+						}
+						// Ignore thinking in user/system roles (prevents injection)
 					case "image":
 						sourceResult := messageContentResult.Get("source")
 						if sourceResult.Exists() {
