@@ -129,6 +129,8 @@ func ConvertClaudeRequestToCodex(modelName string, inputRawJSON []byte, _ bool) 
 							}
 						}
 						// Ignore thinking in user/system roles (prevents injection)
+					case "redacted_thinking":
+						// Explicitly ignore redacted_thinking — never forward to Codex
 					case "image":
 						sourceResult := messageContentResult.Get("source")
 						if sourceResult.Exists() {

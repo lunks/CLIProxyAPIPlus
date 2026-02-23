@@ -53,3 +53,22 @@ func TestConvertClaudeRequestToCodex_EmptyThinkingIgnored(t *testing.T) {
 		t.Errorf("expected 1 content item (empty thinking ignored), got %d: %s", len(content), string(result))
 	}
 }
+
+func TestConvertClaudeRequestToCodex_RedactedThinkingIgnored(t *testing.T) {
+	input := `{"messages":[{"role":"assistant","content":[
+		{"type":"redacted_thinking","data":"opaque"},
+		{"type":"text","text":"Answer."}
+	]}]}`
+	result := ConvertClaudeRequestToCodex("model", []byte(input), false)
+	parsed := gjson.ParseBytes(result)
+	content := parsed.Get("input.0.content").Array()
+	if len(content) != 1 {
+		t.Fatalf("expected 1 content item (redacted_thinking ignored), got %d: %s", len(content), string(result))
+	}
+	if content[0].Get("type").String() != "output_text" {
+		t.Errorf("expected output_text for remaining content, got %s", content[0].Get("type").String())
+	}
+	if content[0].Get("text").String() != "Answer." {
+		t.Errorf("expected text 'Answer.', got %q", content[0].Get("text").String())
+	}
+}

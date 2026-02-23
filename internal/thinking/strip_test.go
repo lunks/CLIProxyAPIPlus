@@ -75,6 +75,25 @@ func TestStripInvalidThinkingBlocks(t *testing.T) {
 			input: `{"model":"claude-opus"}`,
 			want:  func(r gjson.Result) bool { return r.Get("model").String() == "claude-opus" },
 		},
+		{
+			name: "strips invalid thinking across multiple messages",
+			input: `{"messages":[
+				{"role":"assistant","content":[
+					{"type":"thinking","thinking":"bad1","signature":""},
+					{"type":"text","text":"msg1"}
+				]},
+				{"role":"assistant","content":[
+					{"type":"thinking","thinking":"bad2","signature":""},
+					{"type":"text","text":"msg2"}
+				]}
+			]}`,
+			want: func(r gjson.Result) bool {
+				msg0 := r.Get("messages.0.content").Array()
+				msg1 := r.Get("messages.1.content").Array()
+				return len(msg0) == 1 && msg0[0].Get("type").String() == "text" &&
+					len(msg1) == 1 && msg1[0].Get("type").String() == "text"
+			},
+		},
 	}
 
 	for _, tt := range tests {
