@@ -31,8 +31,6 @@ type ConvertOpenAIResponseToAnthropicParams struct {
 	ToolCallsAccumulator map[int]*ToolCallAccumulator
 	// Track if text content block has been started
 	TextContentBlockStarted bool
-	// Track if thinking content block has been started
-	ThinkingContentBlockStarted bool
 	// Track finish reason for later use
 	FinishReason string
 	// Track if content blocks have been stopped
@@ -47,8 +45,6 @@ type ConvertOpenAIResponseToAnthropicParams struct {
 	ToolCallBlockIndexes map[int]int
 	// Index assigned to text content block
 	TextContentBlockIndex int
-	// Index assigned to thinking content block
-	ThinkingContentBlockIndex int
 	// Next available content block index
 	NextContentBlockIndex int
 }
@@ -81,13 +77,11 @@ func ConvertOpenAIResponseToClaude(_ context.Context, _ string, originalRequestR
 			ContentAccumulator:          strings.Builder{},
 			ToolCallsAccumulator:        nil,
 			TextContentBlockStarted:     false,
-			ThinkingContentBlockStarted: false,
 			FinishReason:                "",
 			ContentBlocksStopped:        false,
 			MessageDeltaSent:            false,
 			ToolCallBlockIndexes:        make(map[int]int),
 			TextContentBlockIndex:       -1,
-			ThinkingContentBlockIndex:   -1,
 			NextContentBlockIndex:       0,
 		}
 	}
@@ -141,36 +135,10 @@ func convertOpenAIStreamingChunkToAnthropic(rawJSON []byte, param *ConvertOpenAI
 			// Don't send content_block_start for text here - wait for actual content
 		}
 
-		// Handle reasoning content delta
-		if reasoning := delta.Get("reasoning_content"); reasoning.Exists() {
-			for _, reasoningText := range collectOpenAIReasoningTexts(reasoning) {
-				if reasoningText == "" {
-					continue
-				}
-				stopTextContentBlock(param, &results)
-				if !param.ThinkingContentBlockStarted {
-					if param.ThinkingContentBlockIndex == -1 {
-						param.ThinkingContentBlockIndex = param.NextContentBlockIndex
-						param.NextContentBlockIndex++
-					}
-					contentBlockStartJSON := `{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`
-					contentBlockStartJSON, _ = sjson.Set(contentBlockStartJSON, "index", param.ThinkingContentBlockIndex)
-					results = append(results, "event: content_block_start\ndata: "+contentBlockStartJSON+"\n\n")
-					param.ThinkingContentBlockStarted = true
-				}
-
-				thinkingDeltaJSON := `{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}}`
-				thinkingDeltaJSON, _ = sjson.Set(thinkingDeltaJSON, "index", param.ThinkingContentBlockIndex)
-				thinkingDeltaJSON, _ = sjson.Set(thinkingDeltaJSON, "delta.thinking", reasoningText)
-				results = append(results, "event: content_block_delta\ndata: "+thinkingDeltaJSON+"\n\n")
-			}
-		}
-
 		// Handle content delta
 		if content := delta.Get("content"); content.Exists() && content.String() != "" {
 			// Send content_block_start for text if not already sent
 			if !param.TextContentBlockStarted {
-				stopThinkingContentBlock(param, &results)
 				if param.TextContentBlockIndex == -1 {
 					param.TextContentBlockIndex = param.NextContentBlockIndex
 					param.NextContentBlockIndex++
@@ -217,8 +185,6 @@ func convertOpenAIStreamingChunkToAnthropic(rawJSON []byte, param *ConvertOpenAI
 					if name := function.Get("name"); name.Exists() {
 						accumulator.Name = name.String()
 
-						stopThinkingContentBlock(param, &results)
-
 						stopTextContentBlock(param, &results)
 
 						// Send content_block_start for tool_use
@@ -247,15 +213,6 @@ func convertOpenAIStreamingChunkToAnthropic(rawJSON []byte, param *ConvertOpenAI
 	if finishReason := root.Get("choices.0.finish_reason"); finishReason.Exists() && finishReason.String() != "" {
 		reason := finishReason.String()
 		param.FinishReason = reason
-
-		// Send content_block_stop for thinking content if needed
-		if param.ThinkingContentBlockStarted {
-			contentBlockStopJSON := `{"type":"content_block_stop","index":0}`
-			contentBlockStopJSON, _ = sjson.Set(contentBlockStopJSON, "index", param.ThinkingContentBlockIndex)
-			results = append(results, "event: content_block_stop\ndata: "+contentBlockStopJSON+"\n\n")
-			param.ThinkingContentBlockStarted = false
-			param.ThinkingContentBlockIndex = -1
-		}
 
 		// Send content_block_stop for text if text content block was started
 		stopTextContentBlock(param, &results)
@@ -314,15 +271,6 @@ func convertOpenAIStreamingChunkToAnthropic(rawJSON []byte, param *ConvertOpenAI
 func convertOpenAIDoneToAnthropic(param *ConvertOpenAIResponseToAnthropicParams) []string {
 	var results []string
 
-	// Ensure all content blocks are stopped before final events
-	if param.ThinkingContentBlockStarted {
-		contentBlockStopJSON := `{"type":"content_block_stop","index":0}`
-		contentBlockStopJSON, _ = sjson.Set(contentBlockStopJSON, "index", param.ThinkingContentBlockIndex)
-		results = append(results, "event: content_block_stop\ndata: "+contentBlockStopJSON+"\n\n")
-		param.ThinkingContentBlockStarted = false
-		param.ThinkingContentBlockIndex = -1
-	}
-
 	stopTextContentBlock(param, &results)
 
 	if !param.ContentBlocksStopped {
@@ -369,16 +317,6 @@ func convertOpenAINonStreamingToAnthropic(rawJSON []byte) []string {
 	// Process message content and tool calls
 	if choices := root.Get("choices"); choices.Exists() && choices.IsArray() && len(choices.Array()) > 0 {
 		choice := choices.Array()[0] // Take first choice
-
-		reasoningNode := choice.Get("message.reasoning_content")
-		for _, reasoningText := range collectOpenAIReasoningTexts(reasoningNode) {
-			if reasoningText == "" {
-				continue
-			}
-			block := `{"type":"thinking","thinking":""}`
-			block, _ = sjson.Set(block, "thinking", reasoningText)
-			out, _ = sjson.SetRaw(out, "content.-1", block)
-		}
 
 		// Handle text content
 		if content := choice.Get("message.content"); content.Exists() && content.String() != "" {
@@ -458,49 +396,6 @@ func (p *ConvertOpenAIResponseToAnthropicParams) toolContentBlockIndex(openAIToo
 	return idx
 }
 
-func collectOpenAIReasoningTexts(node gjson.Result) []string {
-	var texts []string
-	if !node.Exists() {
-		return texts
-	}
-
-	if node.IsArray() {
-		node.ForEach(func(_, value gjson.Result) bool {
-			texts = append(texts, collectOpenAIReasoningTexts(value)...)
-			return true
-		})
-		return texts
-	}
-
-	switch node.Type {
-	case gjson.String:
-		if text := node.String(); text != "" {
-			texts = append(texts, text)
-		}
-	case gjson.JSON:
-		if text := node.Get("text"); text.Exists() {
-			if textStr := text.String(); textStr != "" {
-				texts = append(texts, textStr)
-			}
-		} else if raw := node.Raw; raw != "" && !strings.HasPrefix(raw, "{") && !strings.HasPrefix(raw, "[") {
-			texts = append(texts, raw)
-		}
-	}
-
-	return texts
-}
-
-func stopThinkingContentBlock(param *ConvertOpenAIResponseToAnthropicParams, results *[]string) {
-	if !param.ThinkingContentBlockStarted {
-		return
-	}
-	contentBlockStopJSON := `{"type":"content_block_stop","index":0}`
-	contentBlockStopJSON, _ = sjson.Set(contentBlockStopJSON, "index", param.ThinkingContentBlockIndex)
-	*results = append(*results, "event: content_block_stop\ndata: "+contentBlockStopJSON+"\n\n")
-	param.ThinkingContentBlockStarted = false
-	param.ThinkingContentBlockIndex = -1
-}
-
 func emitMessageStopIfNeeded(param *ConvertOpenAIResponseToAnthropicParams, results *[]string) {
 	if param.MessageStopSent {
 		return
@@ -554,7 +449,6 @@ func ConvertOpenAIResponseToClaudeNonStream(_ context.Context, _ string, origina
 			if contentResult := message.Get("content"); contentResult.Exists() {
 				if contentResult.IsArray() {
 					var textBuilder strings.Builder
-					var thinkingBuilder strings.Builder
 
 					flushText := func() {
 						if textBuilder.Len() == 0 {
@@ -566,23 +460,11 @@ func ConvertOpenAIResponseToClaudeNonStream(_ context.Context, _ string, origina
 						textBuilder.Reset()
 					}
 
-					flushThinking := func() {
-						if thinkingBuilder.Len() == 0 {
-							return
-						}
-						block := `{"type":"thinking","thinking":""}`
-						block, _ = sjson.Set(block, "thinking", thinkingBuilder.String())
-						out, _ = sjson.SetRaw(out, "content.-1", block)
-						thinkingBuilder.Reset()
-					}
-
 					for _, item := range contentResult.Array() {
 						switch item.Get("type").String() {
 						case "text":
-							flushThinking()
 							textBuilder.WriteString(item.Get("text").String())
 						case "tool_calls":
-							flushThinking()
 							flushText()
 							toolCalls := item.Get("tool_calls")
 							if toolCalls.IsArray() {
@@ -609,17 +491,14 @@ func ConvertOpenAIResponseToClaudeNonStream(_ context.Context, _ string, origina
 								})
 							}
 						case "reasoning":
-							flushText()
-							if thinking := item.Get("text"); thinking.Exists() {
-								thinkingBuilder.WriteString(thinking.String())
-							}
+							// Skip reasoning content - thinking blocks from non-Claude
+							// providers have invalid signatures that cause errors when
+							// conversation history is sent to Claude
 						default:
-							flushThinking()
 							flushText()
 						}
 					}
 
-					flushThinking()
 					flushText()
 				} else if contentResult.Type == gjson.String {
 					textContent := contentResult.String()
@@ -628,17 +507,6 @@ func ConvertOpenAIResponseToClaudeNonStream(_ context.Context, _ string, origina
 						block, _ = sjson.Set(block, "text", textContent)
 						out, _ = sjson.SetRaw(out, "content.-1", block)
 					}
-				}
-			}
-
-			if reasoning := message.Get("reasoning_content"); reasoning.Exists() {
-				for _, reasoningText := range collectOpenAIReasoningTexts(reasoning) {
-					if reasoningText == "" {
-						continue
-					}
-					block := `{"type":"thinking","thinking":""}`
-					block, _ = sjson.Set(block, "thinking", reasoningText)
-					out, _ = sjson.SetRaw(out, "content.-1", block)
 				}
 			}
 
