@@ -52,7 +52,7 @@ func ConvertClaudeRequestToCodex(modelName string, inputRawJSON []byte, _ bool) 
 			systemTypeResult := systemResult.Get("type")
 			if systemTypeResult.String() == "text" {
 				text := systemResult.Get("text").String()
-				if strings.HasPrefix(text, "x-anthropic-billing-header: ") {
+				if text == "" || strings.HasPrefix(text, "x-anthropic-billing-header: ") {
 					continue
 				}
 				message, _ = sjson.Set(message, fmt.Sprintf("content.%d.type", contentIndex), "input_text")
@@ -94,6 +94,9 @@ func ConvertClaudeRequestToCodex(modelName string, inputRawJSON []byte, _ bool) 
 			}
 
 			appendTextContent := func(text string) {
+				if text == "" {
+					return
+				}
 				partType := "input_text"
 				if messageRole == "assistant" {
 					partType = "output_text"

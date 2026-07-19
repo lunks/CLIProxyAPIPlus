@@ -134,6 +134,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	// Strip thinking blocks with missing/empty signatures before sending to Claude
 	// (they originate from non-Claude providers and fail Anthropic signature validation)
 	body = thinking.StripInvalidThinkingBlocks(body)
+	body = thinking.StripInvalidContentBlocks(body)
 
 	// Auto-inject cache_control if missing (optimization for ClawdBot/clients without caching support)
 	if countCacheControls(body) == 0 {
@@ -305,6 +306,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	// Strip thinking blocks with missing/empty signatures before sending to Claude
 	// (they originate from non-Claude providers and fail Anthropic signature validation)
 	body = thinking.StripInvalidThinkingBlocks(body)
+	body = thinking.StripInvalidContentBlocks(body)
 
 	// Auto-inject cache_control if missing (optimization for ClawdBot/clients without caching support)
 	if countCacheControls(body) == 0 {

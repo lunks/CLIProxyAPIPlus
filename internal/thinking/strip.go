@@ -72,6 +72,55 @@ func StripThinkingConfig(body []byte, provider string) []byte {
 	return result
 }
 
+// StripInvalidContentBlocks removes content blocks that would fail Claude API validation:
+//   - text blocks with empty "text" field
+//   - tool_use blocks with empty "name" field
+//
+// Operates on messages[].content[] in a Claude API request body.
+// On invalid JSON or missing messages, the original body is returned unchanged.
+func StripInvalidContentBlocks(body []byte) []byte {
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return body
+	}
+
+	messages := gjson.GetBytes(body, "messages")
+	if !messages.Exists() || !messages.IsArray() {
+		return body
+	}
+
+	result := body
+	messages.ForEach(func(mi, msg gjson.Result) bool {
+		content := msg.Get("content")
+		if !content.Exists() || !content.IsArray() {
+			return true
+		}
+
+		var toDelete []int
+		content.ForEach(func(ci, part gjson.Result) bool {
+			switch part.Get("type").String() {
+			case "text":
+				if strings.TrimSpace(part.Get("text").String()) == "" {
+					toDelete = append(toDelete, int(ci.Int()))
+				}
+			case "tool_use":
+				if strings.TrimSpace(part.Get("name").String()) == "" {
+					toDelete = append(toDelete, int(ci.Int()))
+				}
+			}
+			return true
+		})
+
+		for i := len(toDelete) - 1; i >= 0; i-- {
+			idx := toDelete[i]
+			path := fmt.Sprintf("messages.%d.content.%d", int(mi.Int()), idx)
+			result, _ = sjson.DeleteBytes(result, path)
+		}
+		return true
+	})
+
+	return result
+}
+
 // StripInvalidThinkingBlocks removes thinking blocks with empty or missing signatures
 // from messages[].content[] in a Claude API request body.
 // Only thinking blocks are affected — text, tool_use, tool_result, redacted_thinking
